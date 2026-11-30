@@ -15,3 +15,14 @@ The candidate may only define functions (no code outside the measured call) and 
 `stop`, `invalid`, `gas`, calls, creates, storage, transient storage, logs or other accounts' code. The measured call
 runs in a fresh frame in which Solidity has already expanded memory to 96 bytes; any memory beyond that pays its
 expansion. Measured with Foundry 1.7.1, solc 0.8.31, optimizer on (200 runs), Osaka rules.
+
+## Results
+
+| Implementation | Gas per multiplication |
+|---|---|
+| `MULFIELD` | 10 |
+| `best.yul`: carry-less products by integer `MUL` on bit classes, two 128-bit lanes per word | 997 |
+| `candidate.yul`: naive bit loops | 58,353 |
+
+`best.yul` costs the same on every input (min = median = max over 20,130 pairs). It came out of an optimization loop
+(several models, each change judged by `check.py`), which plateaued around 1,000 gas.
