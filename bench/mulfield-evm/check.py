@@ -79,13 +79,14 @@ def lint(src: str) -> str | None:
 
 
 def vectors(n: int, rng) -> list[tuple[int, int]]:
-    """EIP test cases, structured operands (limb edges, masks, squares) and random pairs, half of them with dirty top
-    128 bits, which MULFIELD ignores."""
+    """EIP test cases, structured operands (limb edges, masks, squares) and random pairs, some with dirty top 128 bits
+    on one or both operands, which MULFIELD ignores."""
     edges = [0, 1, 2, 1 << 63, 1 << 64, 1 << 127, M64, M64 << 64, M128, 0x5555 * (M128 // 0xFFFF), 0x0F0F * (M128 // 0xFFFF)]
     pairs = [(a, b) for a, b, _ in EIP_VECTORS] + [(a, b) for a in edges for b in edges]
     for _ in range(n):
         x, y = rng.getrandbits(128), rng.getrandbits(128)
-        pairs += [(x, y), (x, x), (x | rng.getrandbits(128) << 128, y | rng.getrandbits(128) << 128)]
+        dx, dy = x | rng.getrandbits(128) << 128, y | rng.getrandbits(128) << 128
+        pairs += [(x, y), (x, x), (dx, y), (x, dy), (dx, dy)]
     return pairs
 
 
@@ -100,15 +101,20 @@ def main() -> int:
         print(json.dumps({"verdict": verdict, "metrics": metrics, "error": error}))
         return 0 if verdict == "pass" else 1
 
-    src = Path(args.candidate).read_text()
-    if err := lint(src):
-        return done("fail", err)
-    (HERE / "src" / "Bench.sol").write_text(TEMPLATE % src)
+    def as_int(v) -> int:
+        if type(v) is int or (isinstance(v, str) and v.isdigit()):
+            return int(v)
+        raise ValueError(f"not an integer: {v!r}")
 
-    pairs = vectors(args.n, random.Random(args.seed) if args.seed is not None else random.SystemRandom())
-    (HERE / "vectors.json").write_text(json.dumps({"a": [str(a) for a, _ in pairs], "b": [str(b) for _, b in pairs]}))
-    (HERE / "outputs.json").unlink(missing_ok=True)
     try:
+        src = Path(args.candidate).read_text()
+        if err := lint(src):
+            return done("fail", err)
+        (HERE / "src").mkdir(exist_ok=True)
+        (HERE / "src" / "Bench.sol").write_text(TEMPLATE % src)
+        pairs = vectors(args.n, random.Random(args.seed) if args.seed is not None else random.SystemRandom())
+        (HERE / "vectors.json").write_text(json.dumps({"a": [str(a) for a, _ in pairs], "b": [str(b) for _, b in pairs]}))
+        (HERE / "outputs.json").unlink(missing_ok=True)
         run = subprocess.run(
             ["forge", "test", "--root", str(HERE), "--match-test", "testRun", "--offline"],
             capture_output=True, text=True, timeout=900,
@@ -116,9 +122,9 @@ def main() -> int:
         if run.returncode or not (HERE / "outputs.json").exists():
             return done("fail", (run.stdout + run.stderr)[-2000:])
         out = json.loads((HERE / "outputs.json").read_text())
-        products, gas = [int(v) for v in out["c"]], [int(v) for v in out["gas"]]
+        products, gas = [as_int(v) for v in out["c"]], [as_int(v) for v in out["gas"]]
         bytecode = json.loads((HERE / "out" / "Bench.sol" / "Bench.json").read_text())["deployedBytecode"]["object"]
-    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, UnicodeDecodeError) as e:
         return done("fail", f"harness error: {e!r}")
     if len(products) != len(pairs) or len(gas) != len(pairs) or min(gas) <= 0:
         return done("fail", "malformed outputs")
